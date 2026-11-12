@@ -45,7 +45,7 @@ Also see [bittorrent-dht](https://www.npmjs.com/package/bittorrent-dht).
 Extended stats include per-torrent rows with active peer breakdown and (when available)
 a human-readable name from an `infoHash -> name` snapshot.
 By default, the server polls:
-`https://s3.ru1.storage.beget.cloud/68bbc47d0de7-doszone-archive/hashes.json`
+`https://archive.dos.zone/hashes.json`
 and uses that mapping in `/stats` and `/stats.json`.
 
 ## install

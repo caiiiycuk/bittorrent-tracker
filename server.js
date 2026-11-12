@@ -308,7 +308,7 @@ class Server extends EventEmitter {
     this._torrentNamesUpdatedAt = 0
     this._torrentNamesUrl = opts.torrentNamesUrl ||
       process.env.TORRENT_NAMES_URL ||
-      'https://s3.ru1.storage.beget.cloud/68bbc47d0de7-doszone-archive/hashes.json'
+      'https://archive.dos.zone/hashes.json'
     this._torrentNamesPollIntervalMs = opts.torrentNamesPollInterval ||
       toNumber(process.env.TORRENT_NAMES_POLL_INTERVAL_MS) ||
       5 * 60 * 1000

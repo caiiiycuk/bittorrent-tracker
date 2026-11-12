@@ -89,7 +89,7 @@ test('server: get empty stats with json header', t => {
 })
 
 test('server: get empty stats on stats.json', t => {
-  t.plan(10)
+  t.plan(11)
 
   commonTest.createServer(t, 'http', async (server, announceUrl) => {
     let res
@@ -100,6 +100,7 @@ test('server: get empty stats on stats.json', t => {
     }
     const stats = await res.json()
 
+    t.equal(stats.torrentNames.sourceUrl, 'https://archive.dos.zone/hashes.json')
     t.equal(res.status, 200)
     t.equal(stats.torrents, 0)
     t.equal(stats.activeTorrents, 0)

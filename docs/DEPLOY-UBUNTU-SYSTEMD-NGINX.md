@@ -49,7 +49,7 @@ ExecStart=/root/.nvm/versions/node/v24.14.0/bin/node /root/.nvm/versions/node/v2
 Restart=always
 RestartSec=3
 Environment=NODE_ENV=production
-Environment=TORRENT_NAMES_URL=https://s3.ru1.storage.beget.cloud/68bbc47d0de7-doszone-archive/hashes.json
+Environment=TORRENT_NAMES_URL=https://archive.dos.zone/hashes.json
 StandardOutput=journal
 StandardError=journal
 
@@ -67,7 +67,7 @@ WantedBy=multi-user.target
 
 
 If you omit `**TORRENT_NAMES_URL**`, the tracker uses the built-in default URL:
-`https://s3.ru1.storage.beget.cloud/68bbc47d0de7-doszone-archive/hashes.json`.
+`https://archive.dos.zone/hashes.json`.
 Reload after edits: `sudo systemctl daemon-reload && sudo systemctl restart bittorrent-tracker.service`.
 
 ### Commands
