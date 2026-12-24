@@ -2,6 +2,7 @@ import Client from '../index.js'
 import commonTest from './common.js'
 import fixtures from 'webtorrent-fixtures'
 import fetch from 'cross-fetch-ponyfill'
+import http from 'http'
 import test from 'tape'
 import { promisify } from 'util'
 
@@ -196,53 +197,61 @@ test('server: get leecher stats.json (unknown peerId)', t => {
   })
 })
 
-test('server: stats include torrentName for each infoHash', t => {
-  t.plan(8)
+test('server: stats use redirected torrent names and keep them on poll failure', async t => {
+  t.plan(9)
 
-  commonTest.createServer(t, 'http', (server, announceUrl) => {
-    const infoHash = fixtures.leaves.parsedTorrent.infoHash
-    const torrentName = 'torrents/leaves.torrent'
-
-    const client = new Client({
-      infoHash,
-      announce: announceUrl,
-      peerId,
-      port: 6881
-    })
-    client.on('error', err => { t.error(err) })
-    client.on('warning', err => { t.error(err) })
-
-    client.start()
-
-    server.once('start', async () => {
-      server._torrentNamesMap[infoHash] = torrentName
-      server._torrentNamesUpdatedAt = Date.now()
-
-      let jsonRes
-      let htmlRes
-      try {
-        jsonRes = await fetch(announceUrl.replace('/announce', '/stats.json'))
-        htmlRes = await fetch(announceUrl.replace('/announce', '/stats'))
-      } catch (err) {
-        t.error(err)
-      }
-
-      const stats = await jsonRes.json()
-      const html = await htmlRes.text()
-      const detail = stats.torrentDetails.find(x => x.infoHash === infoHash)
-
-      t.equal(jsonRes.status, 200)
-      t.ok(detail, 'torrent details should include infoHash entry')
-      t.equal(detail.infoHash, infoHash, 'infoHash should match torrent details entry')
-      t.equal(detail.torrentName, torrentName, 'torrentName should be present in stats.json')
-      t.equal(htmlRes.status, 200)
-      t.ok(html.includes(infoHash), 'stats html should include infoHash')
-      t.ok(html.includes(`(${torrentName})`), 'stats html should include torrentName near infoHash')
-
-      client.destroy(() => { t.pass('client destroyed') })
-      server.close(() => {})
-    })
+  const infoHash = fixtures.leaves.parsedTorrent.infoHash
+  const torrentName = 'torrents/leaves.torrent'
+  const namesServer = http.createServer((req, res) => {
+    if (req.url === '/archive/hashes.json') {
+      res.writeHead(301, { Location: 'names.json' }).end()
+    } else if (req.url === '/archive/names.json') {
+      res.end(JSON.stringify({ [infoHash]: torrentName }))
+    } else {
+      res.writeHead(503).end('{}')
+    }
   })
+  await new Promise(resolve => namesServer.listen(0, '127.0.0.1', resolve))
+  const namesOrigin = `http://127.0.0.1:${namesServer.address().port}`
+
+  const [server, announceUrl] = await new Promise(resolve => {
+    commonTest.createServer(t, {
+      serverType: 'http',
+      torrentNamesUrl: `${namesOrigin}/unavailable`
+    }, (server, announceUrl) => resolve([server, announceUrl]))
+  })
+  const client = new Client({ infoHash, announce: announceUrl, peerId, port: 6881 })
+  client.on('error', err => { t.error(err) })
+  client.on('warning', err => { t.error(err) })
+
+  try {
+    const started = new Promise(resolve => server.once('start', resolve))
+    client.start()
+    await started
+    await server._pollTorrentNames(`${namesOrigin}/archive/hashes.json`)
+    const updatedAt = server._torrentNamesUpdatedAt
+    await server._pollTorrentNames()
+    t.equal(server._torrentNamesUpdatedAt, updatedAt, 'a failed poll does not update the snapshot age')
+
+    const jsonRes = await fetch(announceUrl.replace('/announce', '/stats.json'))
+    const htmlRes = await fetch(announceUrl.replace('/announce', '/stats'))
+    const stats = await jsonRes.json()
+    const html = await htmlRes.text()
+    const detail = stats.torrentDetails.find(x => x.infoHash === infoHash)
+
+    t.equal(jsonRes.status, 200)
+    t.ok(detail, 'torrent details should include infoHash entry')
+    t.equal(detail?.infoHash, infoHash, 'infoHash should match torrent details entry')
+    t.equal(detail?.torrentName, torrentName, 'torrentName should be present in stats.json')
+    t.equal(htmlRes.status, 200)
+    t.ok(html.includes(infoHash), 'stats html should include infoHash')
+    t.ok(html.includes(`(${torrentName})`), 'stats html should include torrentName near infoHash')
+  } finally {
+    await promisify(client.destroy.bind(client))()
+    await promisify(server.close.bind(server))()
+    await promisify(namesServer.close.bind(namesServer))()
+  }
+  t.pass('servers closed')
 })
 
 test('server: stats cache at most 1,000 active swarms', t => {

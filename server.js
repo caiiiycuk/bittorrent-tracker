@@ -429,41 +429,46 @@ class Server extends EventEmitter {
     this.emit('error', err)
   }
 
-  _pollTorrentNames () {
-    if (!this._torrentNamesUrl) return
-    const url = this._torrentNamesUrl
-    const getter = url.startsWith('https') ? https : http
-    const req = getter.get(url, (res) => {
-      let data = ''
-      res.on('data', chunk => { data += chunk })
-      res.on('end', () => {
-        try {
-          const rawMap = JSON.parse(data)
-          const map = {}
-          if (rawMap && typeof rawMap === 'object' && !Array.isArray(rawMap)) {
-            const infoHashes = Object.keys(rawMap)
-            for (let i = 0; i < infoHashes.length; i++) {
-              const infoHash = infoHashes[i]
-              const value = rawMap[infoHash]
-              if (typeof value !== 'string' || value.length === 0) continue
-              map[infoHash] = value
-            }
-          }
+  async _pollTorrentNames (source = this._torrentNamesUrl, redirectsLeft = 5) {
+    if (!source) return
 
-          this._torrentNamesMap = map
-          this._torrentNamesUpdatedAt = Date.now()
-          debug('torrent names poll: %d info_hashes', Object.keys(map).length)
-        } catch (err) {
-          debug('torrent names poll parse error: %s', err.message)
-        }
+    try {
+      const url = new URL(source)
+      const getter = { 'http:': http, 'https:': https }[url.protocol]
+      if (!getter) throw new Error(`Unsupported URL protocol: ${url.protocol}`)
+
+      const res = await new Promise((resolve, reject) => {
+        const req = getter.get(url, resolve)
+        req.on('error', reject)
+        req.setTimeout(5000, () => req.destroy(new Error('Torrent names request timed out')))
       })
-    })
-    req.on('error', (err) => {
-      debug('torrent names poll request error: %s', err.message)
-    })
-    req.setTimeout(5000, () => {
-      req.destroy()
-    })
+
+      if (res.statusCode !== 200) {
+        res.destroy()
+        if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+          if (redirectsLeft === 0) throw new Error('Too many torrent names redirects')
+          return this._pollTorrentNames(new URL(res.headers.location, url), redirectsLeft - 1)
+        }
+        throw new Error(`Unexpected torrent names response: HTTP ${res.statusCode}`)
+      }
+
+      res.setEncoding('utf8')
+      let data = ''
+      for await (const chunk of res) data += chunk
+      const rawMap = JSON.parse(data)
+      const map = {}
+      if (rawMap && typeof rawMap === 'object' && !Array.isArray(rawMap)) {
+        for (const [infoHash, value] of Object.entries(rawMap)) {
+          if (typeof value === 'string' && value.length > 0) map[infoHash] = value
+        }
+      }
+
+      this._torrentNamesMap = map
+      this._torrentNamesUpdatedAt = Date.now()
+      debug('torrent names poll: %d info_hashes', Object.keys(map).length)
+    } catch (err) {
+      debug('torrent names poll error: %s', err.message)
+    }
   }
 
   listen (...args) /* port, hostname, onlistening */{
