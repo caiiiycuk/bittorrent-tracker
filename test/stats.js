@@ -245,7 +245,7 @@ test('server: stats include torrentName for each infoHash', t => {
   })
 })
 
-test('server: stats cache the top 20 active swarms', t => {
+test('server: stats cache at most 1,000 active swarms', t => {
   t.plan(7)
 
   commonTest.createServer(t, 'http', async (server, announceUrl) => {
@@ -261,19 +261,19 @@ test('server: stats cache the top 20 active swarms', t => {
     }
 
     await createSwarm('0'.repeat(40))
-    for (let index = 1; index <= 21; index++) {
+    for (let index = 1; index <= 1001; index++) {
       const swarm = await createSwarm(index.toString(16).padStart(40, '0'))
       swarm.announce(announce, () => {})
-      if (index === 21) swarm.announce({ ...announce, addr: '127.0.0.1:6882' }, () => {})
+      if (index === 1001) swarm.announce({ ...announce, addr: '127.0.0.1:6882' }, () => {})
     }
 
     const response = await fetch(announceUrl.replace('/announce', '/stats.json'))
     const body = await response.text()
     const stats = JSON.parse(body)
     t.equal(response.headers.get('access-control-allow-origin'), '*')
-    t.equal(stats.torrents, 22)
-    t.equal(stats.activeTorrents, 21)
-    t.equal(stats.torrentDetails.length, 20)
+    t.equal(stats.torrents, 1002)
+    t.equal(stats.activeTorrents, 1001)
+    t.equal(stats.torrentDetails.length, 1000)
     t.equal(stats.torrentDetails[0].peersInSwarm, 2)
 
     await createSwarm('f'.repeat(40))

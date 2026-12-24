@@ -20,7 +20,7 @@ import parseWebSocketRequest from './lib/server/parse-websocket.js'
 const debug = Debug('bittorrent-tracker:server')
 const hasOwnProperty = Object.prototype.hasOwnProperty
 const STATS_CACHE_MS = 5000
-const STATS_TORRENT_LIMIT = 20
+const STATS_TORRENT_LIMIT = 1000
 const SWARM_CLEANUP_MS = 60 * 1000
 
 function escapeHtml (text) {
@@ -219,7 +219,7 @@ function renderStatsHtml (stats, server) {
   <div class="card">
     <table>${configRows}</table>
   </div>
-  <h2>Top ${STATS_TORRENT_LIMIT} active swarms by peer count</h2>
+  <h2>Active swarms by peer count (up to ${STATS_TORRENT_LIMIT})</h2>
   ${tables}
   <p class="note"><a href="/stats.json">JSON API</a> — same data as machine-readable JSON.</p>
 </body>

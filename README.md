@@ -42,9 +42,10 @@ Also see [bittorrent-dht](https://www.npmjs.com/package/bittorrent-dht).
 
 ![Screenshot](img/trackerStats.png)
 
-The tracker caches stats for five seconds. The summary counts all swarms and lists
-details for up to 20 active swarms, with the largest peer counts first. Each row
-includes peer counts and a name from the `infoHash -> name` snapshot when available.
+The tracker caches stats for five seconds. The summary counts all swarms.
+It lists only active swarms, with the largest peer counts first and a safety limit
+of 1,000 rows. Each row includes peer counts and a name from the `infoHash -> name`
+snapshot when available.
 By default, the server polls:
 `https://archive.dos.zone/hashes.json`
 and uses that mapping in `/stats` and `/stats.json`.
