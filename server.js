@@ -456,11 +456,13 @@ class Server extends EventEmitter {
       let data = ''
       for await (const chunk of res) data += chunk
       const rawMap = JSON.parse(data)
+      if (!rawMap || typeof rawMap !== 'object' || Array.isArray(rawMap)) {
+        throw new Error('Torrent names response must be a JSON object')
+      }
+
       const map = {}
-      if (rawMap && typeof rawMap === 'object' && !Array.isArray(rawMap)) {
-        for (const [infoHash, value] of Object.entries(rawMap)) {
-          if (typeof value === 'string' && value.length > 0) map[infoHash] = value
-        }
+      for (const [infoHash, value] of Object.entries(rawMap)) {
+        if (typeof value === 'string' && value.length > 0) map[infoHash] = value
       }
 
       this._torrentNamesMap = map

@@ -198,7 +198,7 @@ test('server: get leecher stats.json (unknown peerId)', t => {
 })
 
 test('server: stats use redirected torrent names and keep them on poll failure', async t => {
-  t.plan(9)
+  t.plan(10)
 
   const infoHash = fixtures.leaves.parsedTorrent.infoHash
   const torrentName = 'torrents/leaves.torrent'
@@ -230,6 +230,7 @@ test('server: stats use redirected torrent names and keep them on poll failure',
     await started
     await server._pollTorrentNames(`${namesOrigin}/archive/hashes.json`)
     const updatedAt = server._torrentNamesUpdatedAt
+    t.ok(updatedAt > 0, 'a successful poll records the snapshot time')
     await server._pollTorrentNames()
     t.equal(server._torrentNamesUpdatedAt, updatedAt, 'a failed poll does not update the snapshot age')
 
