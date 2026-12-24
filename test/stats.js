@@ -3,6 +3,7 @@ import commonTest from './common.js'
 import fixtures from 'webtorrent-fixtures'
 import fetch from 'cross-fetch-ponyfill'
 import test from 'tape'
+import { promisify } from 'util'
 
 const peerId = Buffer.from('-WW0091-4ea5886ce160')
 const unknownPeerId = Buffer.from('01234567890123456789')
@@ -241,5 +242,76 @@ test('server: stats include torrentName for each infoHash', t => {
       client.destroy(() => { t.pass('client destroyed') })
       server.close(() => {})
     })
+  })
+})
+
+test('server: stats cache the top 20 active swarms', t => {
+  t.plan(7)
+
+  commonTest.createServer(t, 'http', async (server, announceUrl) => {
+    const createSwarm = promisify(server.createSwarm.bind(server))
+    const announce = {
+      type: 'http',
+      event: 'started',
+      addr: '127.0.0.1:6881',
+      ip: '127.0.0.1',
+      peer_id: peerId.toString('hex'),
+      left: 0,
+      numwant: 0
+    }
+
+    await createSwarm('0'.repeat(40))
+    for (let index = 1; index <= 21; index++) {
+      const swarm = await createSwarm(index.toString(16).padStart(40, '0'))
+      swarm.announce(announce, () => {})
+      if (index === 21) swarm.announce({ ...announce, addr: '127.0.0.1:6882' }, () => {})
+    }
+
+    const response = await fetch(announceUrl.replace('/announce', '/stats.json'))
+    const body = await response.text()
+    const stats = JSON.parse(body)
+    t.equal(response.headers.get('access-control-allow-origin'), '*')
+    t.equal(stats.torrents, 22)
+    t.equal(stats.activeTorrents, 21)
+    t.equal(stats.torrentDetails.length, 20)
+    t.equal(stats.torrentDetails[0].peersInSwarm, 2)
+
+    await createSwarm('f'.repeat(40))
+    const cached = await fetch(announceUrl.replace('/announce', '/stats'), {
+      headers: { accept: 'application/json' }
+    })
+    t.equal(await cached.text(), body, 'both JSON routes use the cached response')
+
+    server.close(() => { t.pass('server closed') })
+  })
+})
+
+test('server: prune empty swarms without stats requests', t => {
+  t.plan(4)
+
+  commonTest.createServer(t, { serverType: 'http', stats: false }, async server => {
+    const createSwarm = promisify(server.createSwarm.bind(server))
+    const empty = await createSwarm('0'.repeat(40))
+    const expired = await createSwarm('1'.repeat(40))
+    const active = await createSwarm('2'.repeat(40))
+    const announce = {
+      type: 'http',
+      event: 'started',
+      addr: '127.0.0.1:6881',
+      peer_id: peerId.toString('hex'),
+      left: 0,
+      numwant: 0
+    }
+
+    expired.announce(announce, () => {})
+    expired.peers.maxAge = -1
+    active.announce(announce, () => {})
+
+    server._pruneSwarms()
+
+    t.equal(server.torrents[empty.infoHash], undefined, 'removed the empty swarm')
+    t.equal(server.torrents[expired.infoHash], undefined, 'removed the swarm with expired peers')
+    t.equal(server.torrents[active.infoHash], active, 'retained the swarm with a live peer')
+    server.close(() => { t.pass('server closed') })
   })
 })

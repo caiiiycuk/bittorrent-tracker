@@ -5,6 +5,7 @@ import EventEmitter from 'events'
 import http from 'http'
 import https from 'https'
 import peerid from 'bittorrent-peerid'
+import { performance } from 'perf_hooks'
 import series from 'run-series'
 import string2compact from 'string2compact'
 import { WebSocketServer } from 'ws'
@@ -18,6 +19,9 @@ import parseWebSocketRequest from './lib/server/parse-websocket.js'
 
 const debug = Debug('bittorrent-tracker:server')
 const hasOwnProperty = Object.prototype.hasOwnProperty
+const STATS_CACHE_MS = 5000
+const STATS_TORRENT_LIMIT = 20
+const SWARM_CLEANUP_MS = 60 * 1000
 
 function escapeHtml (text) {
   return String(text)
@@ -27,43 +31,99 @@ function escapeHtml (text) {
     .replace(/"/g, '&quot;')
 }
 
-function buildTorrentStats (server, infoHashes) {
-  const torrentNamesMap = server._torrentNamesMap || {}
-  const out = []
-  for (let i = 0; i < infoHashes.length; i++) {
-    const infoHash = infoHashes[i]
+function buildStats (server) {
+  const infoHashes = Object.keys(server.torrents)
+  const torrentDetails = []
+  const allPeers = {}
+  for (const infoHash of infoHashes) {
     const peers = server.torrents[infoHash].peers
-    const keys = peers.keys
     let trackerSeeders = 0
     let trackerLeechers = 0
     let wsPeers = 0
     let httpUdpPeers = 0
-    for (let j = 0; j < keys.length; j++) {
-      const peerId = keys[j]
+    for (const peerId of peers.keys) {
+      // Check the peer age without changing the LRU order.
       const peer = peers.peek(peerId)
       if (!peer) continue
       if (peer.complete) trackerSeeders++
       else trackerLeechers++
-      if (peer.type === 'ws') {
-        wsPeers++
-      } else httpUdpPeers++
+      if (peer.type === 'ws') wsPeers++
+      else httpUdpPeers++
+
+      if (!hasOwnProperty.call(allPeers, peerId)) {
+        allPeers[peerId] = {
+          ipv4: false,
+          ipv6: false,
+          seeder: false,
+          leecher: false
+        }
+      }
+
+      const peerStats = allPeers[peerId]
+      if (peer.ip.includes(':')) peerStats.ipv6 = true
+      else peerStats.ipv4 = true
+      if (peer.complete) peerStats.seeder = true
+      else peerStats.leecher = true
+      peerStats.peerId = peer.peerId
     }
-    const torrentName = torrentNamesMap[infoHash] || ''
-    out.push({
+
+    const peersInSwarm = trackerSeeders + trackerLeechers
+    if (peersInSwarm === 0) continue
+    torrentDetails.push({
       infoHash,
-      torrentName,
-      peersInSwarm: keys.length,
+      torrentName: server._torrentNamesMap[infoHash] || '',
+      peersInSwarm,
       trackerSeeders,
       trackerLeechers,
       wsPeers,
       httpUdpPeers
     })
   }
-  out.sort((a, b) => {
+  torrentDetails.sort((a, b) => {
     if (b.peersInSwarm !== a.peersInSwarm) return b.peersInSwarm - a.peersInSwarm
     return a.infoHash.localeCompare(b.infoHash)
   })
-  return out
+
+  const peers = Object.values(allPeers)
+  let peersSeederOnly = 0
+  let peersLeecherOnly = 0
+  let peersSeederAndLeecher = 0
+  let peersIPv4 = 0
+  let peersIPv6 = 0
+  const clients = {}
+  for (const peer of peers) {
+    if (peer.seeder && peer.leecher) peersSeederAndLeecher++
+    else if (peer.seeder) peersSeederOnly++
+    else if (peer.leecher) peersLeecherOnly++
+    if (peer.ipv4) peersIPv4++
+    if (peer.ipv6) peersIPv6++
+
+    const client = peerid(peer.peerId)
+    if (!clients[client.client]) clients[client.client] = {}
+    // Unknown clients use the first eight characters of the peer ID as the version.
+    const version = client.version || Buffer.from(peer.peerId, 'hex').toString().substring(0, 8)
+    const versions = clients[client.client]
+    versions[version] = (versions[version] || 0) + 1
+  }
+
+  return {
+    torrents: infoHashes.length,
+    activeTorrents: torrentDetails.length,
+    peersAll: peers.length,
+    peersSeederOnly,
+    peersLeecherOnly,
+    peersSeederAndLeecher,
+    peersIPv4,
+    peersIPv6,
+    clients,
+    torrentDetails: torrentDetails.slice(0, STATS_TORRENT_LIMIT),
+    announce: buildAnnounceStats(server),
+    torrentNames: {
+      sourceUrl: server._torrentNamesUrl,
+      infoHashes: Object.keys(server._torrentNamesMap).length,
+      snapshotAgeMs: server._torrentNamesUpdatedAt ? Date.now() - server._torrentNamesUpdatedAt : -1
+    }
+  }
 }
 
 function buildAnnounceStats (server) {
@@ -75,7 +135,8 @@ function buildAnnounceStats (server) {
   }
 }
 
-function renderStatsHtml (stats, torrentDetails, server) {
+function renderStatsHtml (stats, server) {
+  const { torrentDetails } = stats
   const ann = stats.announce
   const names = stats.torrentNames
   const ageMs = names.snapshotAgeMs
@@ -110,7 +171,7 @@ function renderStatsHtml (stats, torrentDetails, server) {
   }
 
   if (torrentDetails.length === 0) {
-    tables = '<p class="note">No swarms registered yet.</p>'
+    tables = '<p class="note">No active swarms.</p>'
   }
 
   return `<!DOCTYPE html>
@@ -158,7 +219,7 @@ function renderStatsHtml (stats, torrentDetails, server) {
   <div class="card">
     <table>${configRows}</table>
   </div>
-  <h2>Swarms (per info hash)</h2>
+  <h2>Top ${STATS_TORRENT_LIMIT} active swarms by peer count</h2>
   ${tables}
   <p class="note"><a href="/stats.json">JSON API</a> — same data as machine-readable JSON.</p>
 </body>
@@ -218,6 +279,8 @@ class Server extends EventEmitter {
     this.listening = false
     this.destroyed = false
     this.torrents = {}
+    this._swarmCleanupTimer = setInterval(() => this._pruneSwarms(), SWARM_CLEANUP_MS)
+    this._swarmCleanupTimer.unref()
 
     this.http = null
     this.udp4 = null
@@ -324,127 +387,28 @@ class Server extends EventEmitter {
         this.http.on('listening', onListening)
       }
 
-      // Http handler for '/stats' route
+      let statsJson
+      let statsHtml
+      let statsExpiresAt = 0
       this.http.on('request', (req, res) => {
-        if (res.headersSent) return
+        if (res.headersSent || req.method !== 'GET' || (req.url !== '/stats' && req.url !== '/stats.json')) return
 
-        const infoHashes = Object.keys(this.torrents)
-        let activeTorrents = 0
-        const allPeers = {}
-
-        function countPeers (filterFunction) {
-          let count = 0
-          let key
-
-          for (key in allPeers) {
-            if (hasOwnProperty.call(allPeers, key) && filterFunction(allPeers[key])) {
-              count++
-            }
-          }
-
-          return count
+        if (performance.now() >= statsExpiresAt) {
+          const stats = buildStats(this)
+          statsJson = JSON.stringify(stats)
+          statsHtml = renderStatsHtml(stats, this)
+          statsExpiresAt = performance.now() + STATS_CACHE_MS
         }
 
-        function groupByClient () {
-          const clients = {}
-          for (const key in allPeers) {
-            if (hasOwnProperty.call(allPeers, key)) {
-              const peer = allPeers[key]
-
-              if (!clients[peer.client.client]) {
-                clients[peer.client.client] = {}
-              }
-              const client = clients[peer.client.client]
-              // If the client is not known show 8 chars from peerId as version
-              const version = peer.client.version || Buffer.from(peer.peerId, 'hex').toString().substring(0, 8)
-              if (!client[version]) {
-                client[version] = 0
-              }
-              client[version]++
-            }
+        if (req.url === '/stats.json' || req.headers.accept === 'application/json') {
+          if (req.url === '/stats.json') {
+            res.setHeader('Access-Control-Allow-Origin', '*')
           }
-          return clients
-        }
-
-        if (req.method === 'GET' && (req.url === '/stats' || req.url === '/stats.json')) {
-          infoHashes.forEach(infoHash => {
-            const peers = this.torrents[infoHash].peers
-            const keys = peers.keys
-            if (keys.length > 0) activeTorrents++
-
-            keys.forEach(peerId => {
-              // Don't mark the peer as most recently used for stats
-              const peer = peers.peek(peerId)
-              if (peer == null) return // peers.peek() can evict the peer
-
-              if (!hasOwnProperty.call(allPeers, peerId)) {
-                allPeers[peerId] = {
-                  ipv4: false,
-                  ipv6: false,
-                  seeder: false,
-                  leecher: false
-                }
-              }
-
-              if (peer.ip.includes(':')) {
-                allPeers[peerId].ipv6 = true
-              } else {
-                allPeers[peerId].ipv4 = true
-              }
-
-              if (peer.complete) {
-                allPeers[peerId].seeder = true
-              } else {
-                allPeers[peerId].leecher = true
-              }
-
-              allPeers[peerId].peerId = peer.peerId
-              allPeers[peerId].client = peerid(peer.peerId)
-            })
-          })
-
-          const isSeederOnly = peer => peer.seeder && peer.leecher === false
-          const isLeecherOnly = peer => peer.leecher && peer.seeder === false
-          const isSeederAndLeecher = peer => peer.seeder && peer.leecher
-          const isIPv4 = peer => peer.ipv4
-          const isIPv6 = peer => peer.ipv6
-
-          const namesInfoHashes = Object.keys(this._torrentNamesMap || {}).length
-          const namesAge = this._torrentNamesUpdatedAt
-            ? Date.now() - this._torrentNamesUpdatedAt
-            : -1
-
-          const torrentDetails = buildTorrentStats(this, infoHashes)
-
-          const stats = {
-            torrents: infoHashes.length,
-            activeTorrents,
-            peersAll: Object.keys(allPeers).length,
-            peersSeederOnly: countPeers(isSeederOnly),
-            peersLeecherOnly: countPeers(isLeecherOnly),
-            peersSeederAndLeecher: countPeers(isSeederAndLeecher),
-            peersIPv4: countPeers(isIPv4),
-            peersIPv6: countPeers(isIPv6),
-            clients: groupByClient(),
-            torrentDetails,
-            announce: buildAnnounceStats(this),
-            torrentNames: {
-              sourceUrl: this._torrentNamesUrl,
-              infoHashes: namesInfoHashes,
-              snapshotAgeMs: namesAge
-            }
-          }
-
-          if (req.url === '/stats.json' || req.headers.accept === 'application/json') {
-            if (req.url === '/stats.json') {
-              res.setHeader('Access-Control-Allow-Origin', '*')
-            }
-            res.setHeader('Content-Type', 'application/json')
-            res.end(JSON.stringify(stats))
-          } else if (req.url === '/stats') {
-            res.setHeader('Content-Type', 'text/html; charset=utf-8')
-            res.end(renderStatsHtml(stats, torrentDetails, this))
-          }
+          res.setHeader('Content-Type', 'application/json')
+          res.end(statsJson)
+        } else {
+          res.setHeader('Content-Type', 'text/html; charset=utf-8')
+          res.end(statsHtml)
         }
       })
     }
@@ -534,6 +498,8 @@ class Server extends EventEmitter {
     this.listening = false
     this.destroyed = true
 
+    clearInterval(this._swarmCleanupTimer)
+
     if (this._torrentNamesPollTimer) {
       clearInterval(this._torrentNamesPollTimer)
       this._torrentNamesPollTimer = null
@@ -576,6 +542,18 @@ class Server extends EventEmitter {
     process.nextTick(() => {
       cb(null, this.torrents[infoHash])
     })
+  }
+
+  _pruneSwarms () {
+    for (const infoHash of Object.keys(this.torrents)) {
+      const swarm = this.torrents[infoHash]
+      if (!(swarm instanceof Swarm)) continue
+      let hasPeers = false
+      for (const peerId of swarm.peers.keys) {
+        if (swarm.peers.peek(peerId)) hasPeers = true
+      }
+      if (!hasPeers) delete this.torrents[infoHash]
+    }
   }
 
   onHttpRequest (req, res, opts = {}) {
